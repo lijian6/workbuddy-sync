@@ -689,6 +689,23 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def _hide_console() -> None:
+    """把本进程的控制台窗口藏起来（开机自启用）。
+
+    exe 仍是控制台子系统（windowed 模式会让 sys.stdout 变 None，print 直接崩），
+    所以自启时不靠子系统隐藏，而是运行时 ShowWindow(SW_HIDE)。
+    手抖多点一次也没关系：没有控制台（pythonw）时 GetConsoleWindow 返回 0，直接跳过。
+    """
+    try:
+        import ctypes
+
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 0)  # 0 = SW_HIDE
+    except Exception:  # noqa: BLE001 - 隐藏失败不影响面板本身
+        pass
+
+
 def main(argv=None) -> int:
     global FORCE_SETUP
     args = list(sys.argv[1:] if argv is None else argv)
@@ -696,15 +713,21 @@ def main(argv=None) -> int:
         FORCE_SETUP = True
         args = [a for a in args if a != "--setup"]
 
+    # --hidden：开机自启场景，藏控制台、默认不弹浏览器
+    # --no-browser：只禁浏览器（在可见控制台里跑也能用）
+    hidden = "--hidden" in args
+    if "--no-browser" in args:
+        os.environ["WB_SYNC_NO_BROWSER"] = "1"
+    if hidden:
+        _hide_console()
+        os.environ.setdefault("WB_SYNC_NO_BROWSER", "1")
+
     port = DEFAULT_PORT
     if "--port" in args:
         try:
             port = int(args[args.index("--port") + 1])
         except (ValueError, IndexError):
             pass
-    server = HTTPServer(("127.0.0.1", port), Handler)
-    url = f"http://127.0.0.1:{port}"
-
     # pythonw 后台启动（开机自启场景）时 stdout 为 None，print 会抛异常；
     # 统一兜底成静默，避免面板还没 serve 就挂掉。
     def _say(msg: str) -> None:
@@ -712,6 +735,23 @@ def main(argv=None) -> int:
             print(msg)
         except Exception:  # noqa: BLE001
             pass
+
+    try:
+        server = HTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        # 端口被占：多半是已经有一个面板在跑（自启 + 手动启动一起出现时常见）。
+        # 隐藏模式下没有控制台可读，所以把原因同时落到文件里。
+        text = (f"端口 {port} 无法监听：{e}\n"
+                f"通常表示已经有一个面板在运行，直接访问 http://127.0.0.1:{port} 即可；\n"
+                f"若是别占用了这个端口，可换一个：ui --port 8790")
+        _say(text)
+        try:
+            config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            (config.CONFIG_DIR / "ui-last-error.log").write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+        return 1
+    url = f"http://127.0.0.1:{port}"
 
     _say(f"WorkBuddy 同步助手 面板已启动：{url}")
     _say("按 Ctrl+C 停止。")

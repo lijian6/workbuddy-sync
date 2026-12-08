@@ -93,7 +93,17 @@ WorkBuddySync.exe            首次运行 → 自动弹出配置向导
 WorkBuddySync.exe setup      强制重新进入配置向导
 WorkBuddySync.exe doctor     自检（命令行输出，供脚本/计划任务使用）
 WorkBuddySync.exe pull       拉取（WorkBuddy 必须已完全退出）
+
+WorkBuddySync.exe install-autostart     开机自启（登录后自动开面板，控制台窗口自动隐藏）
+WorkBuddySync.exe install-autostart --no-browser   自启但不自动弹浏览器（静默常驻）
+WorkBuddySync.exe uninstall-autostart   取消开机自启
+WorkBuddySync.exe autostart             查看当前自启状态
 ```
+
+开机自启写在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（只影响当前用户，
+不需要管理员权限）；注册的命令带 `ui --hidden`，启动后控制台窗口会被隐藏，
+cmd 里手动运行仍然有完整输出。若之前用源码模式装过「启动」文件夹快捷方式，
+`install-autostart` 会提示两者并存会开两个面板，建议只留一种。
 
 exe 里已经打了 Python 运行时，**目标机不需要装 Python，也不需要 pip 装依赖**。
 同步范围仍可用 exe 同级的 `default-manifest.json` 覆盖，改清单不必重新打包。
@@ -180,6 +190,9 @@ wb-sync status      看两侧差异，不动文件
 wb-sync push        本机 -> 同步目录
 wb-sync pull        同步目录 -> 本机
 wb-sync push --dry-run    预演，只打印计划
+wb-sync install-autostart 开机自启（写 HKCU Run 键，无需管理员）
+wb-sync uninstall-autostart  取消开机自启
+wb-sync autostart    查看自启状态
 ```
 
 可选参数：
@@ -190,6 +203,8 @@ wb-sync push --dry-run    预演，只打印计划
 | `--name <名称>` | 覆盖本机显示名 |
 | `--force` | WorkBuddy 运行时仍强制写库（**有损坏风险**，仅在确认已退出但检测误判时使用） |
 | `--manifest-dir <路径>` | 指定 `default-manifest.json` 所在目录 |
+| `--no-browser` | 自启时不自动打开浏览器（配合 `install-autostart`） |
+| `--hidden` | 启动后隐藏控制台窗口（自启命令里已内置） |
 
 ---
 
@@ -409,6 +424,20 @@ python tools/parity_check.py    # 与旧版对照，确认重构没有改变同�
 ```bash
 pip install setuptools wheel
 python -m pip wheel . --no-deps --no-build-isolation -w dist
+```
+
+打单文件 exe：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build-exe.ps1
+```
+
+图标 `assets/workbuddy-sync.ico` 已入库（16/32/48/64/128/256 六个尺寸），
+打包时由 `workbuddy_sync.spec` 的 `icon=` 写进 exe。需要改图标时重新生成：
+
+```powershell
+pip install pillow            # 只有生成图标需要，不进运行时依赖
+python tools/make-icon.py     # 4× 超采样 + LANCZOS 逐尺寸降采样，输出 ico 与 256px 预览
 ```
 
 ---

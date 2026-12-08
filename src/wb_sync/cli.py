@@ -35,9 +35,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "action",
-        choices=["doctor", "status", "push", "pull", "where", "ui", "setup"],
+        choices=["doctor", "status", "push", "pull", "where", "ui", "setup",
+                 "install-autostart", "uninstall-autostart", "autostart"],
         help="doctor 自检 / where 看配置 / status 看差异 / push 上传 / pull 拉取 / "
-             "ui 面板 / setup 配置向导",
+             "ui 面板 / setup 配置向导 / install-autostart 开机自启 / "
+             "uninstall-autostart 取消自启 / autostart 查看自启状态",
     )
     ap.add_argument("--dry-run", action="store_true", help="只打印计划，不写文件")
     ap.add_argument("--force", action="store_true",
@@ -48,6 +50,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--wb-home", help="覆盖 WorkBuddy 目录（测试用）")
     ap.add_argument("--workspace-root", help="覆盖空间目录（测试用）")
     ap.add_argument("--selection", help='选择性同步 JSON：{"workspaces":[...],"tasks":[...]}（供 UI 使用）')
+    ap.add_argument("--no-browser", action="store_true",
+                    help="自启时不自动打开浏览器（配合 install-autostart）")
     ap.add_argument("--version", action="version", version=f"wb-sync {ENGINE_VERSION}")
     return ap
 
@@ -61,6 +65,16 @@ def main(argv=None) -> int:
     if args.action in ("ui", "setup"):
         from . import ui
         return ui.main(["--setup"] if args.action == "setup" else [])
+
+    # 自启动与同步目录无关，先于「清单 / 配置」处理：
+    # 用户常常是先装自启再配同步目录，不能因为没配置就在这里失败。
+    if args.action in ("install-autostart", "uninstall-autostart", "autostart"):
+        from . import autostart
+        if args.action == "install-autostart":
+            return autostart.install(no_browser=args.no_browser)
+        if args.action == "uninstall-autostart":
+            return autostart.uninstall()
+        return autostart.show()
 
     # 1) 路径覆盖（测试与便携部署用）
     if args.wb_home:
