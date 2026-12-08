@@ -142,6 +142,13 @@ def main(argv=None) -> int:
         info = core.build_package(sync_root, args.dry_run, selection)
         if args.dry_run:
             return 0
+        if info.get("empty"):
+            print("  没有需要上传的内容，本次不生成新包")
+            return 0
+        if info.get("unchanged"):
+            print(f"  包未变化，已跳过重写：{info['zip']}")
+            print("  下一步：等同步盘同步完成，再到另一台电脑执行 pull")
+            return 0
         print(f"  包已生成：{info['zip']}")
         print(f"  {info['files']} 个文件，压缩后 {human(info['bytes'])}")
         print("  下一步：等同步盘同步完成，再到另一台电脑执行 pull")

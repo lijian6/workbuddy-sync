@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import shutil
@@ -566,6 +567,13 @@ def _stage(src: Path, dst: Path, info: dict) -> None:
         info.setdefault("skipped", []).append(f"{src.name}：{e}")
 
 
+def _package_content_sig(zip_path: Path) -> str:
+    """读出一个已有包的内容指纹；老包没有这个字段时返回空串（视为不相同）。"""
+    with zipfile.ZipFile(zip_path) as z:
+        meta = json.loads(z.read("manifest.json").decode("utf-8"))
+    return str((meta or {}).get("content_sig") or "")
+
+
 def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> dict:
     """把本机资产打包成 state/from-<标识>.zip。
 
@@ -653,6 +661,20 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
                 db_snapshot(db_src, staging / "db" / "workbuddy.db")
 
         db_path = staging / "db" / "workbuddy.db"
+
+        # 内容指纹：manifest.json 自身不算（它带 exported_at，每次都不同），
+        # 其余文件按「相对路径 + 摘要」+ db 一项，排序后取 sha256。
+        # 用途：内容没变时不重写包 —— 否则包的大小/修改时间变了，对端会
+        # 认为「有新包」而整轮重拉一遍，实际什么都没合并。
+        parts = []
+        for f in sorted(staging.rglob("*")):
+            try:
+                if f.is_file() and f.name != "manifest.json":
+                    parts.append(f"{f.relative_to(staging).as_posix()}:{sha256(f)}")
+            except OSError:
+                continue
+        content_sig = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
         manifest = {
             "schema": MANIFEST_SCHEMA,
             "engine_version": ENGINE_VERSION,
@@ -661,6 +683,7 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
             "os": sys.platform,
             "home": str(Path.home()),
             "exported_at": now_iso(),
+            "content_sig": content_sig,
             "db_rows": db_row_counts(db_path),
             "counts": {t: 1 for t in state.DB_TABLES},
             "selective": has_sel,
@@ -684,6 +707,16 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
             if len(bad) > 5:
                 print(f"      …另有 {len(bad) - 5} 个")
 
+        # ── 空包不出：白名单资产、空间、数据库全都没有内容时，生成出来只有一个
+        # manifest.json，对端 pull 一次什么都没合到，纯属浪费一轮云盘往返。
+        if not parts:
+            info["empty"] = True
+            print("  ※ 没有可打包的内容（白名单资产、空间、数据库都是空的）")
+            if zip_path.is_file():
+                print(f"    保留上一次的包不动：{zip_path.name}"
+                      f"（对端可能还没拉取）")
+            return info
+
         if dry:
             total = 0
             for f in staging.rglob("*"):
@@ -695,6 +728,20 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
             info["bytes"] = total
             print(f"  [dry-run] 将打包 {info['files']} 个文件，未压缩约 {human(total)}")
             return info
+
+        # ── 内容没变就不重写：包文件的大小/修改时间一变，对端的「是否拉过」判断
+        # （pkg_sig = 大小+秒级 mtime）就会失效，白白整轮重拉。
+        if zip_path.is_file():
+            try:
+                old_sig = _package_content_sig(zip_path)
+            except (OSError, zipfile.BadZipFile, ValueError, KeyError):
+                old_sig = ""
+            if old_sig and old_sig == content_sig:
+                info["unchanged"] = True
+                info["bytes"] = zip_path.stat().st_size
+                print(f"  内容与上一次完全相同，未重写 {zip_path.name}")
+                print("  （对端不会因此重新拉取）")
+                return info
 
         state_dir.mkdir(parents=True, exist_ok=True)
         tmp_zip = zip_path.with_suffix(".zip.part")
