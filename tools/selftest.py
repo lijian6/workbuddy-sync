@@ -275,6 +275,47 @@ b = (wbC / "projects" / "ws" / f"{n1}.jsonl").read_text(encoding="utf-8")
 check("正文已替换 id", n1 in b and "w1" not in b)
 check("软删正文未并进本机", not (wbC / "projects" / "ws" / "w2.jsonl").exists())
 
+# ── J) workspaces 路径改写 ──
+# workspaces 的主键是 path，对方行带的是对端绝对路径。不改写的话，列表里会多出
+# 一条同名项目、点开指向本机不存在的路径。
+head("J) workspaces 路径改写")
+
+wbE, wbF = base / "wbE", base / "wbF"
+wsE, wsF = base / "wsE", base / "wsF"
+for d in (wbE, wbF, wsE, wsF):
+    d.mkdir(parents=True)
+
+
+def _make_ws(dbpath, rows):
+    c = _sq.connect(str(dbpath))
+    c.execute("CREATE TABLE IF NOT EXISTS workspaces "
+              "(path TEXT PRIMARY KEY NOT NULL, last_opened_at INTEGER NOT NULL)")
+    c.executemany("INSERT OR IGNORE INTO workspaces VALUES (?, ?)", rows)
+    c.commit()
+    c.close()
+
+
+# 本机 E：自己的 demo 项目 + 一个任意目录；对端 F：同名 demo（路径不同）+ 新项目 shared
+_make_ws(wbE / "workbuddy.db", [(str(wsE / "demo"), 100), ("D:/lj", 200)])
+_make_ws(wbF / "workbuddy.db", [(str(wsF / "demo"), 999), (str(wsF / "shared"), 300)])
+
+sync_j = base / "syncJ"
+sync_j.mkdir(parents=True)
+print(run(cfg_b, "push", "--sync-root", str(sync_j),
+          "--wb-home", str(wbF), "--workspace-root", str(wsF)))
+print(run(cfg_a, "pull", "--sync-root", str(sync_j), "--force",
+          "--wb-home", str(wbE), "--workspace-root", str(wsE)))
+
+c = _sq.connect(str(wbE / "workbuddy.db"))
+rows_j = dict(c.execute("SELECT path, last_opened_at FROM workspaces"))
+c.close()
+check("同名项目保留本机路径与时间戳", rows_j.get(str(wsE / "demo")) == 100)
+check("新项目路径改写为本机空间根", str(wsE / "shared") in rows_j)
+check("无对端绝对路径残留",
+      not any(str(wsF).replace("\\", "/").lower() in p.replace("\\", "/").lower()
+              for p in rows_j))
+check("本机自有目录未被改写", "D:/lj" in rows_j or r"D:\lj" in rows_j)
+
 # ── 收尾 ──
 print(f"\n测试目录：{base}")
 print("\n" + ("全部通过 ✓" if not failures else f"失败 {len(failures)} 项：{failures}"))

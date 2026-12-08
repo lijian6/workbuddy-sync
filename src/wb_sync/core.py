@@ -197,12 +197,60 @@ def _safe_sql(v) -> str:
     return "'" + str(v).replace("'", "''") + "'"
 
 
+def _last_segment(path) -> str:
+    """取路径最后一段（同时兼容 \\ 与 /，忽略结尾分隔符）。"""
+    s = str(path or "").replace("\\", "/").rstrip("/")
+    return s.split("/")[-1]
+
+
+def _merge_workspaces(conn, cols: list, cl: str) -> tuple:
+    """合并 workspaces 表：按项目名去重，并把路径改写成本机的 <空间根>/<项目名>。
+
+    为什么必须改写：workspaces 的主键是 path。对方那行带的是**对端的绝对路径**
+    （C:\\Users\\B\\WorkBuddy\\demo），而项目内容其实已经被 merge_tree 合并到本机的
+    <WORKSPACE_ROOT>\\demo。原样插入的结果是列表里多出一条同名项目，点开指向
+    一个在本机不存在的路径。
+
+    去重规则：本机已有同名项目就跳过 —— 本机路径优先，否则一个项目会出现两条。
+    返回 (新增行数, 真正改写了路径的行数)。
+    """
+    local = {}
+    try:
+        for (p,) in conn.execute('SELECT path FROM main."workspaces"'):
+            name = _last_segment(p).lower()
+            if name:
+                local[name] = str(p)
+    except sqlite3.Error:
+        return 0, 0
+
+    idx = cols.index("path")
+    holders = ", ".join("?" * len(cols))
+    added = rewritten = 0
+    for row in conn.execute(f'SELECT {cl} FROM inc."workspaces"').fetchall():
+        vals = list(row)
+        remote = str(vals[idx] or "")
+        name = _last_segment(remote)
+        if not name or name.lower() in local:
+            continue                        # 无名 / 本机已有同名项目 → 保留本机的
+        local_path = str(state.WORKSPACE_ROOT / name)
+        vals[idx] = local_path
+        conn.execute(
+            f'INSERT OR IGNORE INTO main."workspaces" ({cl}) VALUES ({holders})', vals)
+        local[name.lower()] = local_path
+        added += 1
+        if os.path.normcase(local_path) != os.path.normcase(remote):
+            rewritten += 1
+    return added, rewritten
+
+
 def merge_db(target: Path, incoming: Path) -> dict:
     """把 incoming 数据库合并进 target。
 
     - sessions 表：只合并「本机 uid」的会话（同 uid 幂等、同 id 保留本机）。
       对方 uid 的会话由 copy_peer_sessions 复制成新 id，不在这里处理。
-    - 其余表（workspaces / automations / …）：INSERT OR IGNORE 幂等合并。
+    - workspaces 表：按项目名去重，并把对端绝对路径改写成本机 <空间根>/<项目名>
+      （主键是 path，不改写会多出指向不存在路径的同名项目）。
+    - 其余表（automations / …）：INSERT OR IGNORE 幂等合并。
     """
     if not incoming.is_file():
         return {}
@@ -232,6 +280,15 @@ def merge_db(target: Path, incoming: Path) -> dict:
                 if not cols:
                     continue
                 cl = ", ".join(f'"{c}"' for c in cols)
+
+                # workspaces 要改写路径，单独走一条分支（见 _merge_workspaces 的说明）
+                if t == "workspaces":
+                    added, rewritten = _merge_workspaces(conn, cols, cl)
+                    if added:
+                        stats[t] = added
+                    if rewritten:
+                        stats["workspaces(路径改写)"] = rewritten
+                    continue
 
                 where = ""
                 if t == "sessions":
@@ -971,6 +1028,9 @@ def do_pull(sync_root: Path, dry: bool, force: bool = False) -> int:
                 else:
                     stats = merge_db(target_db, src_db)
                     for t, v in stats.items():
+                        if t.endswith("(路径改写)"):
+                            print(f"  数据库 {t}: {v} 条（已改为本机空间根下的路径）")
+                            continue
                         print(f"  数据库 {t}: +{v} 行")
                         total_added += v
         finally:
