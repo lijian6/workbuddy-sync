@@ -32,3 +32,6 @@ Thumbs.db
 
 # PyInstaller 构建环境
 .build/
+
+# 脚本临时产物（图标预览图等）
+.tmp/
