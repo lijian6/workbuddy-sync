@@ -85,7 +85,7 @@ WorkBuddy 的数据默认只在本机（`~/.workbuddy`）。两台机器同时�
 
 ### 方式一：单文件 exe（推荐，无需安装 Python）
 
-到 [Releases](https://github.com/iushiyou/workbuddy-sync/releases/latest) 下载
+到 [Releases](https://github.com/lijian6/workbuddy-sync/releases/latest) 下载
 `WorkBuddySync.exe`，放到任意目录双击运行即可：
 
 ```
@@ -117,7 +117,7 @@ powershell -ExecutionPolicy Bypass -File build-exe.ps1
 
 ### 方式二：从 GitHub Release 安装 wheel
 
-到 [Releases](https://github.com/iushiyou/workbuddy-sync/releases/latest) 下载
+到 [Releases](https://github.com/lijian6/workbuddy-sync/releases/latest) 下载
 `workbuddy_sync-<版本>-py3-none-any.whl`，然后：
 
 ```bash
@@ -300,6 +300,15 @@ wb-sync autostart    查看自启状态
 1. 包内 / 发行包目录的 `default-manifest.json` —— 随版本发布的默认值
 2. `<配置目录>\manifest.json` —— 用户自己的增删，列表项**追加**在默认之上
 3. `--manifest-dir` 参数或 `WB_SYNC_MANIFEST_DIR` 环境变量 —— 临时指定
+
+默认清单里有两条是**特意**加的，容易看着奇怪：
+
+- `user-*-personal` —— 账号级 persona（`SOUL.md` / `IDENTITY.md` / `USER.md` / `BOOTSTRAP.md`
+  + `workspace-state.json`）。WorkBuddy 客户端已经把这几份文件从 `~/.workbuddy/` 顶层
+  搬到了 `user-<账号ID>-personal/` 子目录，只同步顶层会漏掉真实修改
+- `unified-asset` —— 本机已装技能 / 专家 / 连接器的 id 与本地 key 映射（几百字节）
+
+两者合计约 8.5 KB，同步成本可以忽略。
 
 要排除自己环境里体积大、另有备份的路径：
 

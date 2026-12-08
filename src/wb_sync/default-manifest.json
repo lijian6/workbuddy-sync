@@ -30,7 +30,9 @@
     "brain",
     "project-resources",
     "plugin-account-state",
-    "appearance-resources"
+    "appearance-resources",
+    "user-*-personal",
+    "unified-asset"
   ],
 
   "db_tables": [
