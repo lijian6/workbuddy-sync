@@ -283,8 +283,10 @@ def resolve_machine_id(cfg: dict, sync_root: Path) -> tuple:
             cid = id_file.read_text(encoding="utf-8").strip()
 
     if not cid:
-        legacy = sync_root / "state" / f"from-{name}.zip"
-        cid = name if legacy.is_file() else "m-" + uuid.uuid4().hex[:8]
+        # 同步目录还没解析出来（首次运行、云盘未就绪、面板先于同步盘启动）时，
+        # 原实现会因 None / str 抛 TypeError，把调用方整条链路带崩。
+        legacy = (sync_root / "state" / f"from-{name}.zip") if sync_root else None
+        cid = name if (legacy is not None and legacy.is_file()) else "m-" + uuid.uuid4().hex[:8]
         try:
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             (CONFIG_DIR / "machine-id").write_text(cid, encoding="utf-8")

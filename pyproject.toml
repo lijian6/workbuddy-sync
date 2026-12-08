@@ -1,5 +1,7 @@
 [build-system]
-requires = ["setuptools>=61"]
+# 固定构建后端，保证本地与 CI 得到可复现的 wheel。
+# 84.2.1 支持 PEP 639 license 表达式；运行时仍保持零第三方依赖。
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,8 +9,9 @@ name = "workbuddy-sync"
 dynamic = ["version"]
 description = "WorkBuddy 同步助手：在多台机器之间通过任意共享目录双向同步 WorkBuddy 的全部个人资产"
 readme = "README.md"
-requires-python = ">=3.10"
-license = { text = "MIT" }
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "iushiyou" }]
 keywords = [
     "workbuddy",
@@ -22,13 +25,13 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: System :: Archiving :: Backup",
     "Topic :: Utilities",
 ]

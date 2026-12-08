@@ -106,7 +106,8 @@ pip install workbuddy-sync
 wb-sync doctor
 ```
 
-**系统要求**：Windows + Python 3.10 及以上。目前仅支持 Windows
+**系统要求**：Windows + Python 3.11 及以上（推荐 3.15.2；3.10 已于 2026-10-01
+停止维护，不再作为部署基线）。目前仅支持 Windows
 （进程检测与自启接管依赖 Windows 能力）。
 
 ---

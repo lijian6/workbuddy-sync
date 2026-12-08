@@ -28,6 +28,7 @@ if (-not (Test-Path $cfg)) { New-Item -ItemType Directory -Path $cfg -Force | Ou
 
 $launcher = Join-Path $root 'wb-launch.cmd'
 $pushCmd  = Join-Path $root 'push-silent.cmd'
+$runtime  = Join-Path $root 'wb-python.ps1'
 
 Say ''
 Say '=================================================='
@@ -38,13 +39,23 @@ Say " Config dir  : $cfg"
 Say ''
 
 # ---------- 0) sanity ----------
-foreach ($f in @($launcher, $pushCmd, (Join-Path $root 'wb_sync.py'))) {
+foreach ($f in @($launcher, $pushCmd, $runtime, (Join-Path $root 'wb_sync.py'))) {
     if (-not (Test-Path $f)) {
         Say "[ERROR] missing file: $f"
         Say '        Make sure OneDrive has fully synced this folder.'
         exit 1
     }
 }
+
+$python = & $runtime
+if ($LASTEXITCODE -ne 0 -or -not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    Say '[ERROR] Python 3.11 or newer was not found.'
+    Say '        Install Python 3.15.2, or open WorkBuddy once to use its bundled runtime.'
+    Say '        https://www.python.org/downloads/release/python-3152/'
+    exit 1
+}
+Say " Python       : $python"
+& $python --version
 
 # ---------- 1) locate WorkBuddy.exe ----------
 $cands = @(

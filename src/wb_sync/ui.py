@@ -9,12 +9,15 @@
     python -m wb_sync.ui --port 9000
 """
 import json
+import os
 import sys
+import threading
 import webbrowser
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import ENGINE_VERSION, config, core, state
 
@@ -427,22 +430,49 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _json(self, fn):
+        """接口出错时回 JSON 500；不然连接会被直接丢弃，页面只能一直转圈。"""
+        try:
+            payload = fn()
+        except Exception as e:  # noqa: BLE001
+            body = json.dumps({"error": f"{type(e).__name__}: {e}"},
+                              ensure_ascii=False).encode("utf-8")
+            self._send(500, body, "application/json; charset=utf-8")
+            return
+        self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
+
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif self.path == "/api/info":
-            self._send(200, json.dumps(build_info(), ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
+            self._json(build_info)
         elif self.path == "/api/items":
-            self._send(200, json.dumps(core.list_selectable(), ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
+            self._json(core.list_selectable)
         elif self.path == "/api/config":
-            self._send(200, json.dumps(get_config(), ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
+            self._json(get_config)
         else:
             self._send(404, b"not found", "text/plain")
 
+    def _local_origin_ok(self) -> bool:
+        """只接受本机来源的写请求。
+
+        Host 校验挡 DNS rebinding；Origin 校验挡「随便一个网页 POST /api/run
+        就能在你机器上触发 push/pull」。curl 与本机脚本不带 Origin，照常放行。
+        """
+        host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
+        if host not in ("127.0.0.1", "localhost"):
+            return False
+        origin = self.headers.get("Origin")
+        if origin and urlsplit(origin).hostname not in ("127.0.0.1", "localhost"):
+            return False
+        return True
+
     def do_POST(self):
+        if not self._local_origin_ok():
+            self._send(403, b'{"error":"forbidden"}',
+                       "application/json; charset=utf-8")
+            return
         try:
             length = int(self.headers.get("Content-Length", 0))
             payload = json.loads(self.rfile.read(length) or b"{}")
@@ -492,10 +522,18 @@ def main() -> int:
 
     _say(f"WorkBuddy 同步助手 面板已启动：{url}")
     _say("按 Ctrl+C 停止。")
-    try:
-        webbrowser.open(url)
-    except Exception:  # noqa: BLE001
-        pass
+
+    # webbrowser.open 在非交互会话（计划任务 / 开机自启）里可能长时间阻塞：
+    # 端口已经 listen 但永远走不到 serve_forever，页面一直转圈。放到守护线程。
+    def _open_browser() -> None:
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not os.environ.get("WB_SYNC_NO_BROWSER"):
+        threading.Thread(target=_open_browser, daemon=True).start()
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:

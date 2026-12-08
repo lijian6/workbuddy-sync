@@ -7,56 +7,46 @@ set "CFG=%LOCALAPPDATA%\wb-sync"
 if not exist "%CFG%" mkdir "%CFG%" >nul 2>&1
 set "PF86=%ProgramFiles(x86)%"
 
-REM ---------------------------------------------------------------
-REM  1) Wait until OneDrive has delivered this folder (max 90s)
-REM ---------------------------------------------------------------
+REM Wait until the cloud provider has delivered this folder (max 90s).
 set /a WAIT=0
-:wait_od
-if exist "%~dp0wb_sync.py" goto od_ok
+:wait_cloud
+if exist "%~dp0wb_sync.py" goto cloud_ok
 set /a WAIT+=2
-if !WAIT! GEQ 90 goto od_timeout
+if !WAIT! GEQ 90 goto cloud_timeout
 timeout /t 2 /nobreak >nul
-goto wait_od
+goto wait_cloud
 
-:od_timeout
-echo [WARN] OneDrive folder not ready after 90s - cloud sync skipped.
+:cloud_timeout
+echo [WARN] Cloud folder not ready after 90s - sync skipped.
 set "SYNC_OK=0"
 goto find_py
 
-:od_ok
+:cloud_ok
 set "SYNC_OK=1"
 
-REM ---------------------------------------------------------------
-REM  2) Locate the Python runtime that ships with WorkBuddy
-REM ---------------------------------------------------------------
+REM Use the shared runtime selector. It validates the actual interpreter,
+REM rejects pre-3.11/prerelease runtimes and sorts versions numerically.
 :find_py
 set "PY="
-for /f "delims=" %%D in ('dir /b /ad /o-n "%USERPROFILE%\.workbuddy\binaries\python\versions" 2^>nul') do (
-  if not defined PY if exist "%USERPROFILE%\.workbuddy\binaries\python\versions\%%D\python.exe" (
-    set "PY=%USERPROFILE%\.workbuddy\binaries\python\versions\%%D\python.exe"
-  )
-)
-if not defined PY for %%P in (python.exe) do if not defined PY set "PY=%%~$PATH:P"
+for /f "usebackq delims=" %%P in (`powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0wb-python.ps1"`) do if not defined PY set "PY=%%P"
 
-REM ---------------------------------------------------------------
-REM  3) PULL  (WorkBuddy is not running yet - database is free)
-REM ---------------------------------------------------------------
+REM Pull before WorkBuddy starts, while its database is not in use.
 if "!SYNC_OK!"=="1" if defined PY (
   echo.
   echo [1/2] Pulling cloud changes BEFORE WorkBuddy starts ...
+  echo Using Python: !PY!
   echo.
   "!PY!" "%~dp0wb_sync.py" pull
-  set "RC=!errorlevel!"
+  set "RC=!ERRORLEVEL!"
   echo [%DATE% %TIME%] pull rc=!RC! >> "%CFG%\launch.log"
   echo.
   echo [1/2] Pull finished ^(exit !RC!^).
 ) else (
   echo [1/2] Cloud sync skipped.
+  if not defined PY echo [%DATE% %TIME%] ERROR Python 3.11+ not found >> "%CFG%\launch.log"
 )
 
-REM ---------------------------------------------------------------
-REM  4) Start WorkBuddy  (always, even if the sync above failed)
-REM ---------------------------------------------------------------
+REM Always start WorkBuddy, even if synchronization failed.
 set "WBEXE="
 if exist "%CFG%\workbuddy-exe.txt" set /p WBEXE=<"%CFG%\workbuddy-exe.txt"
 if not defined WBEXE if exist "%LOCALAPPDATA%\Programs\WorkBuddy\WorkBuddy.exe" set "WBEXE=%LOCALAPPDATA%\Programs\WorkBuddy\WorkBuddy.exe"

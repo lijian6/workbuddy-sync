@@ -1,39 +1,60 @@
-# 打 tag（v*）自动：校验版本 -> 跑自测 -> 构建 wheel -> 发布 Release
-#
-# 只依赖官方能力（actions/checkout、actions/setup-python、runner 自带的 gh CLI），
-# 不引入第三方发布 action —— 供应链面越小，别人敢用的门槛越低。
-#
-# 用法：改好 src/wb_sync/__init__.py 里的 __version__，提交后
-#       git tag v2.0.0 && git push origin v2.0.0
-name: release
+# 所有受支持 Python 版本先跑端到端自测；仅 v* tag 构建并发布 wheel。
+name: ci-release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  pull_request:
+  workflow_dispatch:
 
-# gh release create 需要写权限
 permissions:
-  contents: write
+  contents: read
+
+env:
+  # Windows runner 默认英文区域；避免中文输出经管道时触发 UnicodeEncodeError。
+  PYTHONIOENCODING: utf-8
 
 jobs:
-  release:
-    # 引擎含 Windows 专属模块（进程检测），在 Windows runner 上测试与构建更贴近真实环境
+  test:
     runs-on: windows-latest
-
-    env:
-      # 本项目面向中文用户，脚本与工作流都会打印中文。而 runner 是英文区域，
-      # 输出被重定向到管道时 Python 会用 cp1252，任何一句中文都会抛
-      # UnicodeEncodeError 把步骤带走（引擎自身已内置兜底，但工作流里内联的
-      # python -c 片段不经过引擎，所以必须在作业层面统一注入 UTF-8）。
-      PYTHONIOENCODING: utf-8
-
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15.2"]
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "${{ matrix.python-version }}"
+
+      - name: 显示运行时版本
+        run: python --version
+
+      - name: 端到端自测（全程临时目录，不碰真实数据）
+        run: python tools/selftest.py
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
 
       - name: 校验 tag 与包内版本一致
         shell: pwsh
@@ -46,13 +67,11 @@ jobs:
             throw "tag ($tag) 与 src/wb_sync/__init__.py 的 __version__ ($ver) 不一致，已中止发布"
           }
 
-      - name: 端到端自测（全程临时目录，不碰真实数据）
-        run: python tools/selftest.py
+      - name: 安装固定版本构建工具
+        run: python -m pip install --disable-pip-version-check -r requirements-build.txt
 
       - name: 构建 wheel
-        run: |
-          python -m pip install --upgrade build
-          python -m build --wheel
+        run: python -m build --wheel
 
       - name: 冒烟测试（装进干净虚拟环境，验证命令行入口）
         shell: pwsh
@@ -60,14 +79,15 @@ jobs:
           $whl = (Get-ChildItem dist/*.whl | Select-Object -First 1).FullName
           Write-Host "wheel: $whl"
           python -m venv .smoke
-          .\.smoke\Scripts\python.exe -m pip install --quiet --disable-pip-version-check $whl
+          .\.smoke\Scripts\python.exe -m pip install --quiet --disable-pip-version-check --no-deps $whl
+          .\.smoke\Scripts\python.exe -m pip check
           .\.smoke\Scripts\wb-sync.exe --version
 
-      - name: 校验 wheel 内含默认清单
+      - name: 校验 wheel 元数据与默认清单
         shell: pwsh
         run: |
           $whl = (Get-ChildItem dist/*.whl | Select-Object -First 1).FullName
-          python -c "import sys, zipfile; n = zipfile.ZipFile(sys.argv[1]).namelist(); assert any(x.endswith('default-manifest.json') for x in n), n; print('包内默认清单 ✓')" $whl
+          python -c "import email, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); names = z.namelist(); assert any(x.endswith('default-manifest.json') for x in names), names; meta_name = next(x for x in names if x.endswith('.dist-info/METADATA')); meta = email.message_from_bytes(z.read(meta_name)); assert meta['Requires-Python'] == '>=3.11', meta['Requires-Python']; assert meta['License-Expression'] == 'MIT', meta['License-Expression']; print('wheel 元数据与包内默认清单 ✓')" $whl
 
       - name: 发布 Release（附 wheel）
         shell: bash

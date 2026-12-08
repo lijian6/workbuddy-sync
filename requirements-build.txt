@@ -1,0 +1,5 @@
+# Build-only tools. The installed application still has zero third-party runtime dependencies.
+# Versions verified against PyPI on 2026-12-08.
+pip==26.3
+build==1.6.1
+setuptools==84.2.1

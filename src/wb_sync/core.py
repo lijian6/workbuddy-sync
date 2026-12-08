@@ -403,11 +403,18 @@ def _task_title(task_dir: Path) -> str:
         for f in task_dir.glob("*.json"):
             try:
                 d = json.loads(f.read_text(encoding="utf-8"))
-                ts = d.get("updatedAt") or d.get("createdAt") or 0
+                if not isinstance(d, dict):
+                    continue
+                # updatedAt 可能是 ISO 字符串，直接和 -1 比较会抛 TypeError；
+                # 归一成 float，并把 TypeError 一起挡掉，避免一个坏任务文件让整个列表失败。
+                try:
+                    ts = float(d.get("updatedAt") or d.get("createdAt") or 0)
+                except (TypeError, ValueError):
+                    ts = 0.0
                 if ts > best_ts:
                     best_ts = ts
                     best_title = d.get("subject") or d.get("activeForm") or ""
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError):
                 continue
     except OSError:
         pass
@@ -640,6 +647,9 @@ def is_append_log(rel: str) -> bool:
     return rel.endswith(".md") and "memory" in rel.replace("\\", "/").split("/")[:-1]
 
 
+UNION_MAX_BYTES = 64 * 1024 * 1024   # 行级并集的单文件上限，超过改用整份保留
+
+
 def union_lines(remote_text: str, local_text: str) -> str | None:
     """行级并集：本机内容原样保留，只把对方独有的行补到末尾。
     用计数而不是集合做去重，同一文件内的重复行（空行、分隔线）不会被折叠。
@@ -706,7 +716,15 @@ def apply_actions(actions: list, dry: bool, stamp: str) -> tuple:
             continue
 
         if kind == "行合并":
+            # 并集要把两边全文读进内存。单个文件异常放大时先降级为「保留本机整份」，
+            # 否则会在 pull 中途 MemoryError，整次同步失败。
             try:
+                if (sp.stat().st_size > UNION_MAX_BYTES
+                        or dp.stat().st_size > UNION_MAX_BYTES):
+                    print(f"  ⚠ {rel} 超过 {UNION_MAX_BYTES // (1024 * 1024)}MB，"
+                          f"跳过行级合并，保留本机整份")
+                    kept += 1
+                    continue
                 remote_text = sp.read_text(encoding="utf-8", errors="replace")
                 local_text = dp.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -716,25 +734,37 @@ def apply_actions(actions: list, dry: bool, stamp: str) -> tuple:
                 kept += 1
                 continue
             gained = max(merged_text.count("\n") - local_text.count("\n"), 0)
-            merged += 1
-            merged_lines += gained
             if dry:
                 print(f"  [dry-run] 行合并  {rel}  (+{gained} 行)")
+                merged += 1
+                merged_lines += gained
                 continue
-            dp.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(dp, dp.with_name(dp.name + f".bak-{stamp}"))
-            dp.write_text(merged_text, encoding="utf-8")
+            try:
+                dp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dp, dp.with_name(dp.name + f".bak-{stamp}"))
+                dp.write_text(merged_text, encoding="utf-8")
+            except OSError as e:
+                # 单个文件写不进去（被占用 / 路径过长）不应中断整次 pull，
+                # 否则每次重跑都会卡在同一个文件上，永远同步不完。
+                print(f"  ⚠ 跳过 {rel}：{e}")
+                continue
+            merged += 1
+            merged_lines += gained
             continue
 
         if dry:
             print(f"  [dry-run] {kind:<14} {rel}")
             continue
-        dp.parent.mkdir(parents=True, exist_ok=True)
         suffix = (f".conflict-{state.HOST}-{stamp}" if kind == "冲突·更新"
                   else f".bak-{stamp}")
-        if dp.exists():
-            shutil.copy2(dp, dp.with_name(dp.name + suffix))
-        shutil.copy2(sp, dp)
+        try:
+            dp.parent.mkdir(parents=True, exist_ok=True)
+            if dp.exists():
+                shutil.copy2(dp, dp.with_name(dp.name + suffix))
+            shutil.copy2(sp, dp)
+        except OSError as e:
+            print(f"  ⚠ 跳过 {rel}：{e}")
+            continue
         written += 1
         if kind == "冲突·更新":
             conflicts += 1
@@ -771,6 +801,11 @@ def heal_append_logs(dry: bool, stamp: str) -> tuple:
         if not is_append_log(orig.relative_to(base).as_posix()):
             continue
         try:
+            if (bak.stat().st_size > UNION_MAX_BYTES
+                    or orig.stat().st_size > UNION_MAX_BYTES):
+                print(f"  ⚠ {orig.name} 超过 {UNION_MAX_BYTES // (1024 * 1024)}MB，"
+                      f"跳自愈，请人工比对")
+                continue
             old_text = bak.read_text(encoding="utf-8", errors="replace")
             cur_text = orig.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -779,13 +814,20 @@ def heal_append_logs(dry: bool, stamp: str) -> tuple:
         if merged_text is None:
             continue
         gained = max(merged_text.count("\n") - cur_text.count("\n"), 0)
+        if dry:
+            print(f"  自愈 {orig.relative_to(base).as_posix()}: 从 .bak 找回 {gained} 行")
+            files += 1
+            lines += gained
+            continue
+        try:
+            shutil.copy2(orig, orig.with_name(orig.name + f".bak-{stamp}"))
+            orig.write_text(merged_text, encoding="utf-8")
+        except OSError as e:
+            print(f"  ⚠ 自愈失败 {orig.name}：{e}")
+            continue
         files += 1
         lines += gained
         print(f"  自愈 {orig.relative_to(base).as_posix()}: 从 .bak 找回 {gained} 行")
-        if dry:
-            continue
-        shutil.copy2(orig, orig.with_name(orig.name + f".bak-{stamp}"))
-        orig.write_text(merged_text, encoding="utf-8")
     return files, lines
 
 
@@ -871,6 +913,7 @@ def do_pull(sync_root: Path, dry: bool, force: bool = False) -> int:
             skipped += 1
             continue
         pending_seen = True
+        db_skipped = False
         print(f"\n── 处理 {zp.name}  ({human(zp.stat().st_size)}) ──")
         tmp = unpack(zp)
         try:
@@ -924,6 +967,7 @@ def do_pull(sync_root: Path, dry: bool, force: bool = False) -> int:
                             print(f"  [dry-run] 数据库 {t}: 本机 {before.get(t,0)} 行 / 对方 {after[t]} 行")
                 elif not allow_db:
                     print("  [跳过] 未关闭 WorkBuddy，数据库合并已跳过")
+                    db_skipped = True
                 else:
                     stats = merge_db(target_db, src_db)
                     for t, v in stats.items():
@@ -932,9 +976,19 @@ def do_pull(sync_root: Path, dry: bool, force: bool = False) -> int:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+        # 数据库没能合并时不能记为「已拉取」：否则下次会因包签名相同直接跳过，
+        # 库里的数据永远补不上，而且毫无提示。改记 db_pending，下次 pull 重试。
         if not dry:
-            marker[zp.name] = sig
-            marker_dirty = True
+            if db_skipped:
+                if marker.get("db_pending") != zp.name:
+                    marker["db_pending"] = zp.name
+                    marker_dirty = True
+                print("  ↳ 本次未合并数据库，已标记待重试："
+                      "退出 WorkBuddy 后再执行一次 pull 即可补齐")
+            else:
+                marker[zp.name] = sig
+                marker.pop("db_pending", None)
+                marker_dirty = True
 
     if not dry and marker_dirty:
         save_pull_marker(sync_root, marker)
