@@ -7,7 +7,8 @@
 
     · 便携模式（推荐给双机同步场景）
         目录里放 src/ + default-manifest.json，直接
-            python wb_sync.py <action>
+            python wb_sync.py            不带参数 → 打开面板（首次自动进配置向导）
+            python wb_sync.py <action>   命令行动作
         好处：代码集中在一处（同步盘），改一处两台机器同时生效，不必每台都装。
 
     · pip 安装模式
@@ -44,7 +45,7 @@ if (_HERE / "default-manifest.json").is_file():
     os.environ.setdefault("WB_SYNC_MANIFEST_DIR", str(_HERE))
 
 try:
-    from wb_sync.cli import main
+    from wb_sync.__main__ import main
 except ImportError as exc:  # pragma: no cover - 仅在目录结构损坏时触发
     print(f"[!] 找不到 wb_sync 包：{exc}")
     print(f"    期望位置：{_SRC / 'wb_sync'}")

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sys
 import uuid
 from pathlib import Path
 
@@ -149,9 +150,24 @@ def _merge_manifest(base: dict, over: dict) -> dict:
     return out
 
 
+def resource_dir() -> Path:
+    """包内资源（default-manifest.json）所在目录。
+
+    打包成单文件 exe 后 `__file__` 指向 PyInstaller 的解包目录，清单被放在
+    其中的 `wb_sync/` 下；源码 / pip 模式下就是本文件所在目录。
+    """
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        pkg = base / "wb_sync"
+        return pkg if (pkg / "default-manifest.json").is_file() else base
+    return Path(__file__).resolve().parent
+
+
 def manifest_dir() -> Path:
     """定位 default-manifest.json 所在目录。
 
+    · exe 模式：优先用 exe 同级的 default-manifest.json —— 用户可以改同步
+      范围而不必重新打包；没有就退回包内那份。
     · 便携 / 源码模式：根目录的 wb_sync.py 垫片会通过环境变量
       WB_SYNC_MANIFEST_DIR 指明自己的位置，于是用根目录那份清单
       —— 用户可以直接编辑，不必进到包里面。
@@ -164,7 +180,11 @@ def manifest_dir() -> Path:
     forced = os.environ.get("WB_SYNC_MANIFEST_DIR")
     if forced:
         return Path(forced)
-    return Path(__file__).resolve().parent
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        if (exe_dir / "default-manifest.json").is_file():
+            return exe_dir
+    return resource_dir()
 
 
 def load_manifest(cli_dir: Path | None = None) -> tuple:
@@ -254,10 +274,10 @@ def resolve_sync_root(cfg: dict, override: str | None = None) -> tuple:
         return od / "wb-sync", f"自动探测 {od}"
 
     hint = "\n".join([
-        "[!] 未能确定同步目录",
-        f"    请创建 {CONFIG_DIR / 'config.json'}，内容形如：",
-        '      { "sync_root": "D:\\\\Cloud\\\\wb-sync" }',
-        "    或用 --sync-root 临时指定。",
+        "[!] 尚未配置同步目录",
+        f"    面板里点「设置同步目录」填写即可（配置文件：{CONFIG_DIR / 'config.json'}）：",
+        '      { "sync_root": "D:/Cloud/wb-sync" }',
+        "    或用 --sync-root 临时指定，或执行 wb-sync setup 重新配置。",
         "    支持任意「双向同步型」目录：OneDrive / 坚果云 / 百度网盘 / 局域网共享。",
     ])
     return None, hint

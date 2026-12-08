@@ -29,3 +29,6 @@ manifest.json
 *.swp
 .DS_Store
 Thumbs.db
+
+# PyInstaller 构建环境
+.build/

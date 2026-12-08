@@ -19,9 +19,12 @@ from io import StringIO
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import ENGINE_VERSION, config, core, state
+from . import ENGINE_VERSION, config, core, setup, state
 
 DEFAULT_PORT = 8765
+
+#: 由 `wb-sync setup` / exe 的 setup 子命令置位：打开面板时直接进配置向导
+FORCE_SETUP = False
 
 
 def _init_env():
@@ -36,45 +39,50 @@ def _init_env():
 
 def build_info() -> dict:
     cfg, sync_root, root_src, sources = _init_env()
+    st = setup.status()
+    ok = st["configured"]
     return {
         "engine": ENGINE_VERSION,
         "host": state.HOST,
         "name": state.MACHINE_NAME,
-        "sync_root": str(sync_root) if sync_root else None,
-        "sync_src": root_src,
+        "sync_root": str(sync_root) if (sync_root and ok) else None,
+        "sync_src": root_src if ok else st["error"],
         "files": len(state.SYNC_FILES),
         "dirs": len(state.SYNC_DIRS),
         "tables": len(state.DB_TABLES),
         "manifest": " < ".join(sources),
+        "configured": ok,
+        "config_error": st["error"],
+        "config_file": st["config_file"],
+        "force_setup": FORCE_SETUP,
     }
 
 
 def get_config() -> dict:
-    cfg = config.load_config()
-    return {
-        "sync_root": cfg.get("sync_root"),
-        "machine_name": cfg.get("machine_name"),
-        "config_file": str(config.CONFIG_DIR / "config.json"),
-    }
+    return setup.status()
 
 
 def set_sync_root(path: str) -> dict:
-    """把同步目录写入 config.json（支持任意云盘 / U 盘 / 局域网共享路径）。"""
-    path = (path or "").strip()
-    if not path:
-        return {"ok": False, "error": "路径为空"}
-    p = Path(path)
-    if not p.is_dir():
-        return {"ok": False, "error": f"目录不存在：{path}"}
-    cfg = config.load_config()
-    cfg["sync_root"] = str(p)
-    try:
-        config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        (config.CONFIG_DIR / "config.json").write_text(
-            json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError as e:
-        return {"ok": False, "error": str(e)}
-    return {"ok": True, "sync_root": str(p)}
+    """把同步目录写入 config.json（校验规则与向导完全一致）。"""
+    return setup.save(path)
+
+
+def setup_info() -> dict:
+    st = setup.status()
+    return {
+        "status": st,
+        "candidates": setup.candidates(),
+        "hostname": st["hostname"],
+        "config_dir": st["config_dir"],
+    }
+
+
+def save_setup(payload: dict) -> dict:
+    return setup.save(
+        payload.get("sync_root", ""),
+        payload.get("machine_name", ""),
+        create=bool(payload.get("create")),
+    )
 
 
 def run_action(action: str, selection: dict | None = None) -> dict:
@@ -178,6 +186,52 @@ PAGE = r"""<!DOCTYPE html>
   .check-list .time { color: var(--muted); font-size: 11px; white-space: nowrap; flex: none; }
   .sort-sel { font-size: 12px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: #fff; font-family: inherit; }
   .grp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .banner {
+    display: flex; align-items: center; gap: 12px; margin-bottom: 16px;
+    background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412;
+    border-radius: 12px; padding: 12px 16px; font-size: 13px; line-height: 1.5;
+  }
+  .banner .grow { flex: 1; }
+  .overlay {
+    position: absolute; inset: 0; background: rgba(20,22,26,.45);
+    display: flex; align-items: flex-start; justify-content: center;
+    padding: 48px 16px; z-index: 50;
+  }
+  .modal {
+    background: var(--card); border-radius: 16px; width: 100%; max-width: 560px;
+    padding: 24px 26px; border: 1px solid var(--line);
+  }
+  .modal h2 { font-size: 18px; margin-bottom: 8px; }
+  .modal .lead { font-size: 13px; color: var(--muted); line-height: 1.7; margin-bottom: 18px; }
+  .modal label { display: block; font-size: 12px; color: var(--muted); font-weight: 600; margin: 14px 0 6px; }
+  .modal input[type=text] {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+    font-size: 13.5px; font-family: inherit; color: var(--text); background: #fff;
+  }
+  .modal input[type=text]:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+  .modal .row { display: flex; gap: 8px; }
+  .modal .row input { flex: 1; }
+  .mini {
+    appearance: none; border: 1px solid var(--line); background: var(--card);
+    border-radius: 10px; padding: 9px 16px; font-size: 13px; font-weight: 600;
+    cursor: pointer; color: var(--text); font-family: inherit; white-space: nowrap;
+  }
+  .mini:hover { border-color: var(--brand); color: var(--brand); }
+  .mini.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .mini.primary:hover { opacity: .9; color: #fff; }
+  .cands { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .cands span {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+    background: var(--brand-soft); color: var(--brand); border: 1px solid transparent;
+  }
+  .cands span:hover { border-color: var(--brand); }
+  .msg { font-size: 12.5px; line-height: 1.6; margin-top: 12px; }
+  .msg.err { color: var(--err); }
+  .msg.ok { color: var(--ok); }
+  .warnbox { font-size: 12px; line-height: 1.6; color: #92400e; background: #fffbeb;
+    border: 1px solid #fde68a; border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+  .warnbox.hide { display: none; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
   @media (max-width: 640px) { .actions { grid-template-columns: repeat(2, 1fr); } }
 </style>
 </head>
@@ -187,6 +241,11 @@ PAGE = r"""<!DOCTYPE html>
     <h1>WorkBuddy 同步助手</h1>
     <span class="ver" id="ver">加载中…</span>
   </header>
+
+  <div class="banner" id="banner" style="display:none">
+    <span class="grow" id="banner-msg"></span>
+    <button class="mini" onclick="openSetup()">设置同步目录</button>
+  </div>
 
   <div class="card help-card" style="margin-bottom:16px">
     <div class="select-head" onclick="toggleHelp()">
@@ -209,7 +268,7 @@ PAGE = r"""<!DOCTYPE html>
 
   <div class="grid">
     <div class="card"><div class="k">本机标识</div><div class="v" id="host">—</div></div>
-    <div class="card"><div class="k">同步目录 <span class="edit-link" onclick="editSyncRoot()">✎ 修改</span></div><div class="v" id="sync">—</div></div>
+    <div class="card"><div class="k">同步目录 <span class="edit-link" onclick="openSetup()">✎ 修改</span></div><div class="v" id="sync">—</div></div>
     <div class="card"><div class="k">同步范围</div><div class="v" id="scope">—</div></div>
     <div class="card"><div class="k">清单来源</div><div class="v" id="manifest">—</div></div>
   </div>
@@ -257,18 +316,144 @@ PAGE = r"""<!DOCTYPE html>
   </div>
 
   <div class="log" id="log"><span class="dim">点击上方按钮执行操作，输出会显示在这里。</span></div>
+
+  <div class="overlay" id="overlay" style="display:none">
+    <div class="modal">
+      <h2 id="su-title">配置同步目录</h2>
+      <p class="lead" id="su-lead">
+        选一个「双向同步」目录做中转：OneDrive、坚果云、百度网盘、局域网共享都行。
+        两台机器要指向同一个目录，路径按本机实际情况填。
+      </p>
+
+      <label for="su-root">同步目录</label>
+      <div class="row">
+        <input type="text" id="su-root" placeholder="例如 D:/Cloud/wb-sync" autocomplete="off"
+               onkeydown="if(event.key==='Enter')checkPath(false)">
+        <button class="mini" onclick="checkPath(false)">检测</button>
+      </div>
+      <div class="cands" id="su-cands"></div>
+
+      <label for="su-name">本机名称（用于区分两台机器）</label>
+      <input type="text" id="su-name" placeholder="例如 家里台式机" autocomplete="off">
+
+      <div class="msg" id="su-msg"></div>
+      <div class="warnbox hide" id="su-warn"></div>
+
+      <div class="modal-actions">
+        <button class="mini" onclick="closeSetup()" id="su-later">稍后</button>
+        <button class="mini primary" id="su-create" style="display:none" onclick="checkPath(true)">创建并保存</button>
+        <button class="mini primary" onclick="saveSetup()" id="su-save">保存</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
+let CFG = { configured: false };
+let SU = { status: {}, candidates: [] };
+
 async function loadInfo() {
   try {
     const r = await fetch('/api/info'); const d = await r.json();
+    CFG = d;
     document.getElementById('ver').textContent = 'v' + d.engine;
     document.getElementById('host').textContent = d.host + '（' + d.name + '）';
-    document.getElementById('sync').textContent = d.sync_root || '(未探测到)';
+    document.getElementById('sync').textContent = d.sync_root || '(未配置)';
     document.getElementById('scope').textContent = d.files + ' 文件 · ' + d.dirs + ' 目录 · ' + d.tables + ' 表';
     document.getElementById('manifest').textContent = d.manifest;
+
+    const banner = document.getElementById('banner');
+    if (!d.configured) {
+      document.getElementById('banner-msg').textContent =
+        '尚未配置同步目录' + (d.config_error ? '（' + d.config_error + '）' : '') +
+        '。配置完成前不能上传或拉取。';
+      banner.style.display = 'flex';
+    } else {
+      banner.style.display = 'none';
+    }
+    if (!d.configured || d.force_setup) openSetup();
   } catch (e) { document.getElementById('ver').textContent = '连接失败'; }
+}
+
+async function openSetup() {
+  document.getElementById('overlay').style.display = 'flex';
+  try {
+    const r = await fetch('/api/setup'); const d = await r.json();
+    SU = d;
+    const st = d.status || {};
+    document.getElementById('su-root').value = st.sync_root || '';
+    document.getElementById('su-name').value = st.machine_name || st.hostname || '';
+    document.getElementById('su-title').textContent = st.configured ? '同步目录设置' : '首次配置';
+    document.getElementById('su-later').style.display = st.configured ? '' : 'none';
+    document.getElementById('su-cands').innerHTML = (d.candidates || []).map(c =>
+      '<span onclick="pickCandidate(this.dataset.p)" data-p="' + escAttr(c.path) + '">' +
+      esc(c.label || c.path) + '</span>').join('');
+    setMsg(st.error ? 'err' : '', st.error || '');
+    showWarn(st.warnings || []);
+  } catch (e) { setMsg('err', '读取配置状态失败：' + e); }
+}
+
+function pickCandidate(p) { document.getElementById('su-root').value = p; checkPath(false); }
+function closeSetup() { document.getElementById('overlay').style.display = 'none'; }
+
+function setMsg(kind, text) {
+  const el = document.getElementById('su-msg');
+  el.className = 'msg ' + (kind || '');
+  el.textContent = text || '';
+}
+
+function showWarn(list) {
+  const el = document.getElementById('su-warn');
+  if (!list || !list.length) { el.className = 'warnbox hide'; el.innerHTML = ''; return; }
+  el.className = 'warnbox';
+  el.innerHTML = list.map(t => '· ' + esc(t)).join('<br>');
+}
+
+async function checkPath(create) {
+  const path = document.getElementById('su-root').value;
+  const createBtn = document.getElementById('su-create');
+  const r = await fetch('/api/setup/check', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({sync_root: path, create: !!create})
+  });
+  const d = await r.json();
+  showWarn(d.warnings || []);
+  if (d.ok) {
+    setMsg('ok', '路径可用' + (d.created ? '（已创建目录）' : '') + '：' + d.path);
+    createBtn.style.display = 'none';
+    if (create) await saveSetup(true);
+  } else {
+    setMsg('err', d.error || '路径不可用');
+    createBtn.style.display = d.can_create ? '' : 'none';
+  }
+  return d;
+}
+
+async function saveSetup(create) {
+  const payload = {
+    sync_root: document.getElementById('su-root').value,
+    machine_name: document.getElementById('su-name').value,
+    create: !!create
+  };
+  const r = await fetch('/api/setup', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload)
+  });
+  const d = await r.json();
+  showWarn(d.warnings || []);
+  if (d.saved) {
+    setMsg('ok', '已保存到 ' + d.config_file);
+    closeSetup();
+    await loadInfo();
+    logLine('同步目录已配置：' + d.path + '　下一步点「自检」确认环境，或直接「拉取」。');
+  } else {
+    setMsg('err', d.error || '保存失败');
+    document.getElementById('su-create').style.display = d.can_create ? '' : 'none';
+  }
+}
+
+function logLine(text) {
+  document.getElementById('log').innerHTML = '<span class="ok">' + esc(text) + '</span>';
 }
 
 function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
@@ -369,22 +554,9 @@ function toggleHelp() {
   b.style.display = (b.style.display === 'none') ? 'block' : 'none';
 }
 
-async function editSyncRoot() {
-  const cur = document.getElementById('sync').textContent;
-  const def = (cur && cur !== '—' && cur !== '(未探测到)') ? cur : '';
-  const p = prompt('输入同步目录完整路径（任意云盘 / U盘 / 局域网共享，例如 D:\\坚果云\\wb-sync）：', def);
-  if (p === null) return;
-  const r = await fetch('/api/config', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({sync_root: p})
-  });
-  const d = await r.json();
-  if (d.ok) { alert('已设置同步目录：' + d.sync_root); loadInfo(); }
-  else { alert('设置失败：' + d.error); }
-}
-
 async function run(btn) {
   const action = btn.dataset.action;
+  if (!CFG.configured) { openSetup(); return; }
   if (action === 'pull') {
     if (!confirm('拉取会写入数据库，需先完全退出 WorkBuddy。\n确认要拉取吗？')) return;
   }
@@ -451,6 +623,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(core.list_selectable)
         elif self.path == "/api/config":
             self._json(get_config)
+        elif self.path == "/api/setup":
+            self._json(setup_info)
         else:
             self._send(404, b"not found", "text/plain")
 
@@ -485,6 +659,19 @@ class Handler(BaseHTTPRequestHandler):
                        "application/json; charset=utf-8")
             return
 
+        if self.path == "/api/setup/check":
+            result = setup.validate_sync_root(payload.get("sync_root", ""),
+                                              create=bool(payload.get("create")))
+            self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
+            return
+
+        if self.path == "/api/setup":
+            result = save_setup(payload)
+            self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
+            return
+
         if self.path != "/api/run":
             self._send(404, b"not found", "text/plain")
             return
@@ -502,11 +689,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    global FORCE_SETUP
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--setup" in args:
+        FORCE_SETUP = True
+        args = [a for a in args if a != "--setup"]
+
     port = DEFAULT_PORT
-    if "--port" in sys.argv:
+    if "--port" in args:
         try:
-            port = int(sys.argv[sys.argv.index("--port") + 1])
+            port = int(args[args.index("--port") + 1])
         except (ValueError, IndexError):
             pass
     server = HTTPServer(("127.0.0.1", port), Handler)

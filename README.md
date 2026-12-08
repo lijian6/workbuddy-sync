@@ -68,16 +68,44 @@ WorkBuddy 的数据默认只在本机（`~/.workbuddy`）。两台机器同时�
 
 | 你的安装方式 | 打开面板的方式 |
 |---|---|
+| 单文件 exe | 双击 `WorkBuddySync.exe` |
 | 便携模式 | 双击目录里的 `wb-ui.cmd` |
 | pip 安装 | 命令行运行 `wb-sync ui` |
 
 之后所有操作（自检 / 看差异 / 上传 / 拉取 / 勾选同步范围）都在面板里点按钮完成。
 
-> 下面三种方式**功能完全等价**。包当前**尚未发布到 PyPI**，请先用方式一或方式二。
-> 对「两台机器长期同步」这个场景，**方式二（便携模式）其实最省事** —— 代码在共享盘里
-> 只有一份，改一处两台机器同时生效，不必每台都装。
+> **首次运行**没配置同步目录时，面板会自动弹出配置向导：填一个「双向同步」目录
+> （OneDrive / 坚果云 / 网盘 / 局域网共享都行），程序当场校验路径（绝对路径、
+> 是否存在、可写、是否「仅在线」占位符、是否盘符根目录），通过后写入
+> `%LOCALAPPDATA%\wb-sync\config.json`，再点「自检 / 拉取」即可。
 
-### 方式一：从 GitHub Release 安装 wheel
+> 下面四种方式**功能完全等价**。包当前**尚未发布到 PyPI**，请先看方式一。
+> 对「两台机器长期同步」这个场景，**方式一（单文件 exe）最省事** ——
+> 目标机不用装 Python，拷一个文件过去就能跑。
+
+### 方式一：单文件 exe（推荐，无需安装 Python）
+
+到 [Releases](https://github.com/iushiyou/workbuddy-sync/releases/latest) 下载
+`WorkBuddySync.exe`，放到任意目录双击运行即可：
+
+```
+WorkBuddySync.exe            首次运行 → 自动弹出配置向导
+WorkBuddySync.exe setup      强制重新进入配置向导
+WorkBuddySync.exe doctor     自检（命令行输出，供脚本/计划任务使用）
+WorkBuddySync.exe pull       拉取（WorkBuddy 必须已完全退出）
+```
+
+exe 里已经打了 Python 运行时，**目标机不需要装 Python，也不需要 pip 装依赖**。
+同步范围仍可用 exe 同级的 `default-manifest.json` 覆盖，改清单不必重新打包。
+
+想自己从源码打包：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build-exe.ps1
+# 产物 dist\WorkBuddySync.exe
+```
+
+### 方式二：从 GitHub Release 安装 wheel
 
 到 [Releases](https://github.com/iushiyou/workbuddy-sync/releases/latest) 下载
 `workbuddy_sync-<版本>-py3-none-any.whl`，然后：
@@ -88,7 +116,7 @@ pip install ./workbuddy_sync-<版本>-py3-none-any.whl
 wb-sync doctor
 ```
 
-### 方式二：便携模式（无需安装）
+### 方式三：便携模式（无需安装）
 
 把发行包解压到同步盘目录（例如 `D:\OneDrive\wb-sync\`），直接：
 
@@ -99,7 +127,7 @@ python wb_sync.py doctor
 > 找不到 Python？先打开一次 WorkBuddy —— 它自带 Python 运行时。便携模式也可以
 > 双击 `pull.cmd` / `push.cmd`，脚本会自己去找。
 
-### 方式三：PyPI（即将上线）
+### 方式四：PyPI（即将上线）
 
 ```bash
 pip install workbuddy-sync
