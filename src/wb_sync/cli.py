@@ -52,6 +52,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--selection", help='选择性同步 JSON：{"workspaces":[...],"tasks":[...]}（供 UI 使用）')
     ap.add_argument("--no-browser", action="store_true",
                     help="自启时不自动打开浏览器（配合 install-autostart）")
+    ap.add_argument("--port", type=int,
+                    help="面板端口（配合 ui / setup，默认 8765）")
     ap.add_argument("--version", action="version", version=f"wb-sync {ENGINE_VERSION}")
     return ap
 
@@ -64,7 +66,12 @@ def main(argv=None) -> int:
     # 不参与下面同步流程的「清单 / 配置 / 机器标识」加载。
     if args.action in ("ui", "setup"):
         from . import ui
-        return ui.main(["--setup"] if args.action == "setup" else [])
+        # 之前这里丢掉所有附加参数，导致 `wb-sync ui --port 9000` 直接被 argparse 判错，
+        # 而 exe 那边（__main__ 分发）却是支持的 —— 两条入口行为不一致。
+        ui_argv = ["--setup"] if args.action == "setup" else []
+        if args.port:
+            ui_argv += ["--port", str(args.port)]
+        return ui.main(ui_argv)
 
     # 自启动与同步目录无关，先于「清单 / 配置」处理：
     # 用户常常是先装自启再配同步目录，不能因为没配置就在这里失败。

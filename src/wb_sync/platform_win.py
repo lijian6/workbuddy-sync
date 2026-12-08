@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 #: 是否运行在 Windows 上（其他平台进程检测不可用，会退化为「保守拒绝」）
 IS_WINDOWS = sys.platform == "win32"
@@ -62,6 +63,21 @@ def list_process_names() -> tuple:
     return [], ""
 
 
+def _self_stems() -> set:
+    """本程序自己的进程名（不含 .exe 后缀）。
+
+    为什么必须排除：打包出来的 exe 叫 `WorkBuddySync.exe`，而匹配用的是
+    「进程名里含 workbuddy」—— 不排除的话，面板一启动就认定「WorkBuddy 正在运行」，
+    于是 pull 永远被拒绝（提示先退出 WorkBuddy），用户只能每次加 --force。
+    """
+    out = {"workbuddysync", "wb-sync"}
+    try:
+        out.add(Path(sys.executable).stem.lower())
+    except Exception:  # noqa: BLE001 - 取不到就不排除，退回旧行为
+        pass
+    return out
+
+
 def workbuddy_running() -> bool:
     """WorkBuddy / CodeBuddy 是否在运行（决定能不能写数据库）。
 
@@ -70,4 +86,11 @@ def workbuddy_running() -> bool:
     names, _how = list_process_names()
     if not names:
         return True
-    return any(hint in n for n in names for hint in _PROCESS_HINTS)
+    own = _self_stems()
+    for n in names:
+        stem = n[:-4] if n.endswith(".exe") else n
+        if stem in own:           # 自己（含 python.exe 跑源码模式）不算
+            continue
+        if any(hint in n for hint in _PROCESS_HINTS):
+            return True
+    return False

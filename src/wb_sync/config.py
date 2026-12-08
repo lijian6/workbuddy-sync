@@ -195,7 +195,8 @@ def load_manifest(cli_dir: Path | None = None) -> tuple:
     man = dict(DEFAULT_MANIFEST)
     sources = ["内置默认"]
 
-    shipped = (cli_dir or manifest_dir()) / "default-manifest.json"
+    shipped = Path(cli_dir).expanduser() / "default-manifest.json" if cli_dir \
+        else manifest_dir() / "default-manifest.json"
     over = _read_json(shipped, None)
     if isinstance(over, dict):
         # 同目录的 default-manifest.json 是「完整清单」：它给出的键整体替换内置值。
@@ -264,10 +265,12 @@ def find_onedrive() -> Path | None:
 def resolve_sync_root(cfg: dict, override: str | None = None) -> tuple:
     """确定同步目录，返回 (路径, 来源说明)。找不到时返回 (None, 提示文本)。"""
     if override:
-        return Path(override), "命令行 --sync-root"
+        return Path(os.path.expanduser(override)), "命令行 --sync-root"
 
     if cfg.get("sync_root"):
-        return Path(cfg["sync_root"]), f"配置 {CONFIG_DIR / 'config.json'}"
+        # 手写配置时常见 `~/wb-sync`、带引号或带首尾空格的写法，这里统一规整
+        raw = str(cfg["sync_root"]).strip().strip('"').strip("'")
+        return Path(os.path.expanduser(raw)), f"配置 {CONFIG_DIR / 'config.json'}"
 
     od = find_onedrive()
     if od:

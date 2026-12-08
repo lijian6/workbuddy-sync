@@ -97,6 +97,17 @@ def legacy_lnk() -> Path | None:
     return p if p.is_file() else None
 
 
+def _exe_from_command(cmd: str) -> Path | None:
+    """从登记的命令行里取出可执行文件路径（带引号的取第一段，否则取第一个空格前）。"""
+    s = (cmd or "").strip()
+    if not s:
+        return None
+    if s.startswith('"'):
+        end = s.find('"', 1)
+        return Path(s[1:end]) if end > 0 else None
+    return Path(s.split(" ", 1)[0])
+
+
 # ─────────────────────────── 三个动作 ───────────────────────────
 
 def install(no_browser: bool = False) -> int:
@@ -158,6 +169,10 @@ def show() -> int:
     if cmd:
         print(f"  状态       已开启（当前用户）")
         print(f"  命令       {cmd}")
+        exe = _exe_from_command(cmd)
+        if exe and not exe.is_file():
+            print(f"  [!] 登记的程序已不存在：{exe}")
+            print("      程序可能被移动/重命名过，重跑 install-autostart 重新登记即可")
     else:
         print("  状态       未开启")
         print(f"  开启方式   install-autostart      （exe：WorkBuddySync.exe install-autostart）")

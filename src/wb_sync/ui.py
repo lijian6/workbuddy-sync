@@ -78,11 +78,18 @@ def setup_info() -> dict:
 
 
 def save_setup(payload: dict) -> dict:
-    return setup.save(
+    global FORCE_SETUP
+    res = setup.save(
         payload.get("sync_root", ""),
         payload.get("machine_name", ""),
         create=bool(payload.get("create")),
     )
+    # --setup 只是「这一次进来先弹向导」，存好就作废。
+    # 不清掉的话，页面保存后刷新 /api/info 又看到 force_setup=true，会把向导再弹一次，
+    # 用户以为没保存成功，怎么关都会回来。
+    if res.get("saved"):
+        FORCE_SETUP = False
+    return res
 
 
 def run_action(action: str, selection: dict | None = None) -> dict:
@@ -615,15 +622,16 @@ class Handler(BaseHTTPRequestHandler):
                    "application/json; charset=utf-8")
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        path = urlsplit(self.path).path or "/"      # 兼容 /?t=123 这类带查询串的请求
+        if path in ("/", "/index.html"):
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
-        elif self.path == "/api/info":
+        elif path == "/api/info":
             self._json(build_info)
-        elif self.path == "/api/items":
+        elif path == "/api/items":
             self._json(core.list_selectable)
-        elif self.path == "/api/config":
+        elif path == "/api/config":
             self._json(get_config)
-        elif self.path == "/api/setup":
+        elif path == "/api/setup":
             self._json(setup_info)
         else:
             self._send(404, b"not found", "text/plain")
@@ -720,7 +728,14 @@ def main(argv=None) -> int:
         os.environ["WB_SYNC_NO_BROWSER"] = "1"
     if hidden:
         _hide_console()
-        os.environ.setdefault("WB_SYNC_NO_BROWSER", "1")
+        # 只在「已经配置好」时才静默：没配置时面板除了向导什么都没有，
+        # 再藏起来用户就完全看不到它了 —— 这时仍然把浏览器打开。
+        try:
+            ready = bool(setup.status().get("configured"))
+        except Exception:  # noqa: BLE001
+            ready = False
+        if ready:
+            os.environ.setdefault("WB_SYNC_NO_BROWSER", "1")
 
     port = DEFAULT_PORT
     if "--port" in args:

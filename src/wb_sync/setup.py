@@ -90,8 +90,13 @@ def _result(**kw) -> dict:
 
 # ─────────────────────── 路径校验 ───────────────────────
 
-def validate_sync_root(raw: str, create: bool = False) -> dict:
-    """校验同步目录。create=True 时允许自动创建缺失的目录。"""
+def validate_sync_root(raw: str, create: bool = False, write_probe: bool = True) -> dict:
+    """校验同步目录。create=True 时允许自动创建缺失的目录。
+
+    write_probe=False 用于「只看状态」的场景（面板每次刷新都会调 status）：
+    探针文件是往同步盘里真写一个文件，云盘客户端会把它当成新增内容上传/刷新，
+    每次打开页面都来一遍既没必要也会打扰同步盘。
+    """
     s = _expand(raw)
     if not s:
         return _result(error="请输入同步目录的完整路径（例如 D:\\Cloud\\wb-sync）")
@@ -120,12 +125,13 @@ def validate_sync_root(raw: str, create: bool = False) -> dict:
         except OSError as e:
             return _result(error=f"无法创建目录：{e}")
 
-    probe = p / ".wb-sync-write-test"
-    try:
-        probe.write_bytes(b"ok")
-        probe.unlink()
-    except OSError as e:
-        return _result(error=f"目录没有写入权限：{e}")
+    if write_probe:
+        probe = p / ".wb-sync-write-test"
+        try:
+            probe.write_bytes(b"ok")
+            probe.unlink()
+        except OSError as e:
+            return _result(error=f"目录没有写入权限：{e}")
 
     try:
         if p.resolve() == Path(p.anchor).resolve():
@@ -187,7 +193,8 @@ def status() -> dict:
             err = f"配置文件无法解析：{e}"
 
     root = (cfg.get("sync_root") or "").strip() if isinstance(cfg, dict) else ""
-    detail = validate_sync_root(root) if root else _result()
+    # 只读校验：面板刷新频繁，不能每次都往同步盘里写探针文件
+    detail = validate_sync_root(root, write_probe=False) if root else _result()
 
     configured = bool(root) and bool(detail.get("ok"))
     if root and not configured and not err:

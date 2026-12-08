@@ -164,7 +164,19 @@ def session_snapshot(src: Path, dst: Path, cids: set) -> None:
         for (t,) in d.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name != 'sessions'"
         ).fetchall():
-            d.execute(f'DROP TABLE IF EXISTS "{t}"')
+            if t.startswith("sqlite_"):
+                # sqlite_sequence / sqlite_stat* 不允许 DROP，硬删会抛
+                # "table sqlite_sequence may not be dropped" 把整次 push 打断；
+                # 清空内容即可，留着空表不影响合并。
+                try:
+                    d.execute(f'DELETE FROM "{t}"')
+                except sqlite3.Error:
+                    pass
+                continue
+            try:
+                d.execute(f'DROP TABLE IF EXISTS "{t}"')
+            except sqlite3.Error:
+                continue
         d.commit()
         d.execute("VACUUM")
     finally:
@@ -212,7 +224,8 @@ def _merge_workspaces(conn, cols: list, cl: str) -> tuple:
     一个在本机不存在的路径。
 
     去重规则：本机已有同名项目就跳过 —— 本机路径优先，否则一个项目会出现两条。
-    返回 (新增行数, 真正改写了路径的行数)。
+    返回 (新增行数, 真正改写了路径的行数)；表里没有 path 列（结构不认识）时返回 None，
+    由调用方退回通用的 INSERT OR IGNORE。
     """
     local = {}
     try:
@@ -223,8 +236,10 @@ def _merge_workspaces(conn, cols: list, cl: str) -> tuple:
     except sqlite3.Error:
         return 0, 0
 
-    idx = cols.index("path")
-    holders = ", ".join("?" * len(cols))
+    idx = cols.index("path") if "path" in cols else -1
+    if idx < 0:                      # 表结构不认识（旧版 / 精简快照）→ 交给通用逻辑
+        return None
+    holders = ", ".join(["?"] * len(cols))
     added = rewritten = 0
     for row in conn.execute(f'SELECT {cl} FROM inc."workspaces"').fetchall():
         vals = list(row)
@@ -283,12 +298,14 @@ def merge_db(target: Path, incoming: Path) -> dict:
 
                 # workspaces 要改写路径，单独走一条分支（见 _merge_workspaces 的说明）
                 if t == "workspaces":
-                    added, rewritten = _merge_workspaces(conn, cols, cl)
-                    if added:
-                        stats[t] = added
-                    if rewritten:
-                        stats["workspaces(路径改写)"] = rewritten
-                    continue
+                    handled = _merge_workspaces(conn, cols, cl)
+                    if handled is not None:
+                        added, rewritten = handled
+                        if added:
+                            stats[t] = added
+                        if rewritten:
+                            stats["workspaces(路径改写)"] = rewritten
+                        continue
 
                 where = ""
                 if t == "sessions":
@@ -534,6 +551,21 @@ def list_selectable() -> dict:
     return {"workspaces": workspaces, "tasks": tasks, "sessions": sessions}
 
 
+def _stage(src: Path, dst: Path, info: dict) -> None:
+    """把一个文件放进包的暂存目录。
+
+    单个文件被占用（WorkBuddy 正开着在写）或权限不足时，不能让整次 push 崩掉：
+    否则用户只会看到一句难懂的 OSError，还得自己猜是哪个文件。
+    这里记下来，打包结束时统一提示。
+    """
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        info["files"] += 1
+    except OSError as e:
+        info.setdefault("skipped", []).append(f"{src.name}：{e}")
+
+
 def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> dict:
     """把本机资产打包成 state/from-<标识>.zip。
 
@@ -584,20 +616,14 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
                     if not tp.is_dir():
                         continue
                     for rel, p in iter_assets(tp, ["."], None):
-                        dst = files_root / "tasks" / tid / rel
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(p, dst)
-                        info["files"] += 1
+                        _stage(p, files_root / "tasks" / tid / rel, info)
             if sel_ws:
                 for ws in sel_ws:
                     wp = state.WORKSPACE_ROOT / ws
                     if not wp.is_dir():
                         continue
                     for rel, p in iter_assets(wp, ["."], None):
-                        dst = ws_root / ws / rel
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(p, dst)
-                        info["files"] += 1
+                        _stage(p, ws_root / ws / rel, info)
             if sel_sessions:
                 # 会话正文：projects/{ws编码}/{cid}.jsonl → files/projects/…（与全量同路径）
                 proj_root = state.WB_HOME / "projects"
@@ -610,10 +636,7 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
                         if sp is None:
                             continue
                         rel = sp.relative_to(proj_root)
-                        dst = files_root / "projects" / rel
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(sp, dst)
-                        info["files"] += 1
+                        _stage(sp, files_root / "projects" / rel, info)
                 # 会话元数据：精简 db 快照（只含勾选会话的 sessions 行，其他表不携带）
                 db_src = state.WB_HOME / "workbuddy.db"
                 if db_src.is_file():
@@ -621,16 +644,10 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
         else:
             # ── 全量模式：白名单资产 + 全部空间 + 数据库 ──
             for rel, p in iter_assets(state.WB_HOME, state.SYNC_DIRS, state.SYNC_FILES):
-                dst = files_root / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(p, dst)
-                info["files"] += 1
+                _stage(p, files_root / rel, info)
             if state.WORKSPACE_ROOT.is_dir():
                 for rel, p in iter_assets(state.WORKSPACE_ROOT, ["."], None):
-                    dst = ws_root / rel
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(p, dst)
-                    info["files"] += 1
+                    _stage(p, ws_root / rel, info)
             db_src = state.WB_HOME / "workbuddy.db"
             if db_src.is_file():
                 db_snapshot(db_src, staging / "db" / "workbuddy.db")
@@ -659,8 +676,22 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
             except OSError:
                 pass
 
+        if info.get("skipped"):
+            bad = info["skipped"]
+            print(f"  ※ 有 {len(bad)} 个文件没能打包（被占用或无权限），本次先跳过：")
+            for s in bad[:5]:
+                print(f"      {s}")
+            if len(bad) > 5:
+                print(f"      …另有 {len(bad) - 5} 个")
+
         if dry:
-            total = sum(f.stat().st_size for f in staging.rglob("*") if f.is_file())
+            total = 0
+            for f in staging.rglob("*"):
+                try:
+                    if f.is_file():
+                        total += f.stat().st_size
+                except OSError:
+                    pass
             info["bytes"] = total
             print(f"  [dry-run] 将打包 {info['files']} 个文件，未压缩约 {human(total)}")
             return info
@@ -680,17 +711,23 @@ def build_package(sync_root: Path, dry: bool, selection: dict | None = None) -> 
 
 def unpack(zip_path: Path) -> Path:
     tmp = Path(tempfile.mkdtemp(prefix="wb-unpack-"))
-    with zipfile.ZipFile(zip_path) as z:
-        z.extractall(tmp)
-        # zipfile 不还原 mtime（解压出来全是"现在"），会让「谁更新」的判断彻底失效、
-        # 退化成"对方无条件覆盖本机" → 必须按包内记录的时间手动补回。
-        for zi in z.infolist():
-            if zi.is_dir():
-                continue
-            f = tmp / zi.filename
-            if f.is_file():
-                t = datetime(*zi.date_time).timestamp()
-                os.utime(f, (t, t))
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            z.extractall(tmp)
+            # zipfile 不还原 mtime（解压出来全是"现在"），会让「谁更新」的判断彻底失效、
+            # 退化成"对方无条件覆盖本机" → 必须按包内记录的时间手动补回。
+            for zi in z.infolist():
+                if zi.is_dir():
+                    continue
+                f = tmp / zi.filename
+                if f.is_file():
+                    t = datetime(*zi.date_time).timestamp()
+                    os.utime(f, (t, t))
+    except BaseException:
+        # 坏包/半截包会在这里抛错，调用方要跳过它 —— 顺手把半解压的临时目录清掉，
+        # 否则每次失败都在 %TEMP% 里留一份垃圾。
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     return tmp
 
 
@@ -842,11 +879,19 @@ def heal_append_logs(dry: bool, stamp: str) -> tuple:
         if root.is_dir():
             targets += [(state.WB_HOME, p) for p in root.rglob("*.bak-*")]
     if state.WORKSPACE_ROOT.is_dir():
-        for ws in state.WORKSPACE_ROOT.iterdir():
+        try:
+            spaces = sorted(state.WORKSPACE_ROOT.iterdir())
+        except OSError:
+            spaces = []
+        for ws in spaces:
             mem = ws / ".workbuddy" / "memory"
-            if mem.is_dir():
+            try:
+                if not mem.is_dir():
+                    continue
                 targets += [(state.WORKSPACE_ROOT, p) for p in mem.iterdir()
                             if ".bak-" in p.name]
+            except OSError:
+                continue
 
     files = lines = 0
     for base, bak in targets:
@@ -972,18 +1017,34 @@ def do_pull(sync_root: Path, dry: bool, force: bool = False) -> int:
         pending_seen = True
         db_skipped = False
         print(f"\n── 处理 {zp.name}  ({human(zp.stat().st_size)}) ──")
-        tmp = unpack(zp)
+        # 云盘正在上传时读到的是半截文件，zipfile 会直接抛 BadZipFile。
+        # 这种包不能当成「已处理」，也不能让整次 pull 崩掉 —— 跳过并留待下次重试。
+        try:
+            tmp = unpack(zp)
+        except (zipfile.BadZipFile, OSError, ValueError) as e:
+            print(f"  [!] 包不完整或已损坏，本次跳过：{e}")
+            print("      云盘可能还在上传，稍后重跑 pull 即可；"
+                  "若持续失败请让对端重新 push")
+            continue
         try:
             mf = tmp / "manifest.json"
             pkg_time = 0.0
+            meta = {}
             if mf.is_file():
-                meta = json.loads(mf.read_text(encoding="utf-8"))
-                print(f"   来源 {meta.get('host')} · {meta.get('exported_at')}")
-                _check_peer_version(meta)
                 try:
-                    pkg_time = datetime.fromisoformat(meta["exported_at"]).timestamp()
-                except (KeyError, ValueError, TypeError):
-                    pkg_time = 0.0
+                    meta = json.loads(mf.read_text(encoding="utf-8"))
+                    if not isinstance(meta, dict):
+                        meta = {}
+                except (OSError, ValueError):
+                    meta = {}
+                    print("   [warn] 包内 manifest.json 无法解析，按未知来源处理")
+                if meta:
+                    print(f"   来源 {meta.get('host')} · {meta.get('exported_at')}")
+                    _check_peer_version(meta)
+                    try:
+                        pkg_time = datetime.fromisoformat(meta["exported_at"]).timestamp()
+                    except (KeyError, ValueError, TypeError):
+                        pkg_time = 0.0
 
             # 0) 跨账号会话复制（B 方案）：先算 peer_cids，供文件层跳过对方正文
             src_db = tmp / "db" / "workbuddy.db"
@@ -1030,6 +1091,10 @@ def do_pull(sync_root: Path, dry: bool, force: bool = False) -> int:
                     for t, v in stats.items():
                         if t.endswith("(路径改写)"):
                             print(f"  数据库 {t}: {v} 条（已改为本机空间根下的路径）")
+                            continue
+                        # 单表出错时 merge_db 会回一个说明字符串，不能拿去累加
+                        if not isinstance(v, int):
+                            print(f"  数据库 {t}: 跳过（{v}）")
                             continue
                         print(f"  数据库 {t}: +{v} 行")
                         total_added += v
@@ -1095,16 +1160,20 @@ def do_status(sync_root: Path, root_src: str = "") -> int:
     marker = load_pull_marker(sync_root)
     found = False
     for zp in sorted(sync_state.glob("from-*.zip")):
+        try:
+            size_txt = human(zp.stat().st_size)
+            mtime = datetime.fromtimestamp(zp.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            synced = marker.get(zp.name) == pkg_sig(zp)
+        except OSError:
+            continue                      # 文件刚被删除 / 云盘正在改名
         if zp.stem == f"from-{state.HOST}":
             tag = "[本机]"
-        elif marker.get(zp.name) == pkg_sig(zp):
+        elif synced:
             tag = "[远端·已同步]"
         else:
             tag = "[远端·待拉取]"
         peer = ""
-        print(f"  {tag:<14} {zp.name:<28} "
-              f"{human(zp.stat().st_size):>9}  "
-              f"{datetime.fromtimestamp(zp.stat().st_mtime):%Y-%m-%d %H:%M}{peer}")
+        print(f"  {tag:<14} {zp.name:<28} {size_txt:>9}  {mtime}{peer}")
         found = True
     if not found:
         print("  （还没有任何机器的包）")
@@ -1203,7 +1272,11 @@ def do_doctor(sync_root: Path, root_src: str = "", man_sources=None) -> int:
         sync_root.mkdir(parents=True, exist_ok=True)
         probe = sync_root / ".write-probe"
         probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        # 删除单独 try：写成功但删不掉（云盘客户端占着句柄）时不应报「不可写」
+        try:
+            probe.unlink()
+        except OSError:
+            pass
         print(f"  同步目录可写   {sync_root}  √"
               + (f"   ← {root_src}" if root_src else ""))
     except OSError as e:
