@@ -721,7 +721,7 @@ def apply_actions(actions: list, dry: bool, stamp: str) -> tuple:
             try:
                 if (sp.stat().st_size > UNION_MAX_BYTES
                         or dp.stat().st_size > UNION_MAX_BYTES):
-                    print(f"  ⚠ {rel} 超过 {UNION_MAX_BYTES // (1024 * 1024)}MB，"
+                    print(f"  ※ {rel} 超过 {UNION_MAX_BYTES // (1024 * 1024)}MB，"
                           f"跳过行级合并，保留本机整份")
                     kept += 1
                     continue
@@ -746,7 +746,7 @@ def apply_actions(actions: list, dry: bool, stamp: str) -> tuple:
             except OSError as e:
                 # 单个文件写不进去（被占用 / 路径过长）不应中断整次 pull，
                 # 否则每次重跑都会卡在同一个文件上，永远同步不完。
-                print(f"  ⚠ 跳过 {rel}：{e}")
+                print(f"  ※ 跳过 {rel}：{e}")
                 continue
             merged += 1
             merged_lines += gained
@@ -763,12 +763,12 @@ def apply_actions(actions: list, dry: bool, stamp: str) -> tuple:
                 shutil.copy2(dp, dp.with_name(dp.name + suffix))
             shutil.copy2(sp, dp)
         except OSError as e:
-            print(f"  ⚠ 跳过 {rel}：{e}")
+            print(f"  ※ 跳过 {rel}：{e}")
             continue
         written += 1
         if kind == "冲突·更新":
             conflicts += 1
-            print(f"  ⚠ 冲突：{rel}\n"
+            print(f"  ※ 冲突：{rel}\n"
                   f"     两边都改过 → 取 mtime 较新的对方版本，"
                   f"本机版本存为 {dp.name}{suffix}")
     return written, kept, merged, merged_lines, conflicts
@@ -803,7 +803,7 @@ def heal_append_logs(dry: bool, stamp: str) -> tuple:
         try:
             if (bak.stat().st_size > UNION_MAX_BYTES
                     or orig.stat().st_size > UNION_MAX_BYTES):
-                print(f"  ⚠ {orig.name} 超过 {UNION_MAX_BYTES // (1024 * 1024)}MB，"
+                print(f"  ※ {orig.name} 超过 {UNION_MAX_BYTES // (1024 * 1024)}MB，"
                       f"跳自愈，请人工比对")
                 continue
             old_text = bak.read_text(encoding="utf-8", errors="replace")
@@ -823,7 +823,7 @@ def heal_append_logs(dry: bool, stamp: str) -> tuple:
             shutil.copy2(orig, orig.with_name(orig.name + f".bak-{stamp}"))
             orig.write_text(merged_text, encoding="utf-8")
         except OSError as e:
-            print(f"  ⚠ 自愈失败 {orig.name}：{e}")
+            print(f"  ※ 自愈失败 {orig.name}：{e}")
             continue
         files += 1
         lines += gained
@@ -865,12 +865,12 @@ def _check_peer_version(meta: dict) -> None:
     """两端引擎版本不一致时提示 —— 跨版本合并的语义可能有差异。"""
     peer = str(meta.get("engine_version") or "").strip()
     if peer and peer != ENGINE_VERSION:
-        print(f"   ⚠ 对方引擎 {peer} · 本机 {ENGINE_VERSION} —— 版本不同，"
+        print(f"   ※ 对方引擎 {peer} · 本机 {ENGINE_VERSION} —— 版本不同，"
               f"建议两端升级到同一版本后再持续同步")
 
     schema = meta.get("schema")
     if schema is not None and schema != MANIFEST_SCHEMA:
-        print(f"   ⚠ 对方包结构 v{schema} · 本机 v{MANIFEST_SCHEMA} —— "
+        print(f"   ※ 对方包结构 v{schema} · 本机 v{MANIFEST_SCHEMA} —— "
               f"包格式不同，请联系维护者确认兼容性")
 
 
@@ -1009,7 +1009,7 @@ def do_pull(sync_root: Path, dry: bool, force: bool = False) -> int:
     if heal_files:
         print(f"      从历史 .bak 自愈 {heal_files} 个文件，找回 {heal_lines} 行")
     if total_conflicts:
-        print(f"      ⚠ {total_conflicts} 个文件两边都改过，本机版本已存为 "
+        print(f"      ※ {total_conflicts} 个文件两边都改过，本机版本已存为 "
               f".conflict-{state.HOST}-{stamp}")
     if not dry and (total_updated or total_merged or heal_files):
         print(f"      被覆盖的原文件均已备份为 .bak-{stamp}")
@@ -1115,7 +1115,7 @@ def do_doctor(sync_root: Path, root_src: str = "", man_sources=None) -> int:
         print(f"  清单来源       {shown}")
 
     if state.WB_HOME.is_dir():
-        print(f"  WorkBuddy      {state.WB_HOME}  ✓")
+        print(f"  WorkBuddy      {state.WB_HOME}  √")
     else:
         problems.append(f"WorkBuddy 目录不存在：{state.WB_HOME}")
 
@@ -1125,7 +1125,7 @@ def do_doctor(sync_root: Path, root_src: str = "", man_sources=None) -> int:
             c = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
             c.execute("SELECT count(*) FROM sessions").fetchone()
             c.close()
-            print("  数据库可读     ✓")
+            print("  数据库可读     √")
         except sqlite3.Error as e:
             problems.append(f"数据库读取失败：{e}")
     else:
@@ -1134,7 +1134,7 @@ def do_doctor(sync_root: Path, root_src: str = "", man_sources=None) -> int:
     if workbuddy_running():
         print("  WorkBuddy 进程  正在运行 —— pull 前需要关闭")
     else:
-        print("  WorkBuddy 进程  未运行  ✓")
+        print("  WorkBuddy 进程  未运行  √")
 
     od = config.find_onedrive()
     print(f"  同步盘探测     {od if od else '未自动发现（已用 config.json 指定则无妨）'}")
@@ -1144,14 +1144,14 @@ def do_doctor(sync_root: Path, root_src: str = "", man_sources=None) -> int:
         probe = sync_root / ".write-probe"
         probe.write_text("ok", encoding="utf-8")
         probe.unlink()
-        print(f"  同步目录可写   {sync_root}  ✓"
+        print(f"  同步目录可写   {sync_root}  √"
               + (f"   ← {root_src}" if root_src else ""))
     except OSError as e:
         problems.append(f"同步目录不可写：{e}")
 
     unknown = detect_unknown_assets()
     if unknown:
-        print(f"\n⚠ 有 {len(unknown)} 个目录不在同步白名单里：")
+        print(f"\n※ 有 {len(unknown)} 个目录不在同步白名单里：")
         for u in unknown:
             print(f"      {u}")
         print("  可能是客户端升级后新增的资产。需要一起同步的话，")
@@ -1160,7 +1160,7 @@ def do_doctor(sync_root: Path, root_src: str = "", man_sources=None) -> int:
     if problems:
         print("\n发现以下问题：")
         for p in problems:
-            print(f"  ✗ {p}")
+            print(f"  × {p}")
         return 1
-    print("\n全部检查通过 ✓")
+    print("\n全部检查通过 √")
     return 0

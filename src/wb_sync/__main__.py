@@ -13,6 +13,8 @@ import sys
 
 
 def main(argv=None) -> int:
+    from .utils import tame_console
+    tame_console()          # 控制台编码兜底，必须早于任何 print
     args = list(sys.argv[1:] if argv is None else argv)
 
     if not args:

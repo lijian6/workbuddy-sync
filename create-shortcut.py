@@ -93,7 +93,7 @@ if __name__ == "__main__":
     lnk = desk / "WorkBuddy 同步助手.lnk"
     try:
         create_shortcut(lnk, TARGET)
-        print(f"✓ 已创建桌面快捷方式：{lnk}")
+        print(f"√ 已创建桌面快捷方式：{lnk}")
         print(f"  指向：{TARGET}")
     except Exception as e:  # noqa: BLE001
         print(f"[!] 创建失败：{e}")

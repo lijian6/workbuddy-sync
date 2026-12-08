@@ -29,7 +29,7 @@ if __name__ == "__main__":
     STARTUP.mkdir(parents=True, exist_ok=True)
     try:
         create_shortcut(LNK, TARGET)
-        print(f"✓ 已创建开机自启快捷方式：{LNK}")
+        print(f"√ 已创建开机自启快捷方式：{LNK}")
         print(f"  指向：{TARGET}")
         print(f"  效果：开机登录后自动在后台（无窗口）启动同步面板")
     except Exception as e:  # noqa: BLE001

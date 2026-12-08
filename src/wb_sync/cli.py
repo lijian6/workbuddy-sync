@@ -8,7 +8,7 @@
     wb-sync pull       同步目录 -> 本机
     wb-sync ui         打开本地 Web 面板（可视化操作）
 
-⚠️ 铁律
+※ 铁律
     1. push 可以在 WorkBuddy 运行时执行（只读快照）
     2. pull 会写数据库，执行前必须完全退出 WorkBuddy
     3. 同一时间只让一台电脑 push
@@ -24,7 +24,7 @@ from . import ENGINE_VERSION
 from . import config
 from . import core
 from . import state
-from .utils import human
+from .utils import human, tame_console
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -53,6 +53,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    tame_console()          # 控制台编码兜底，必须早于任何 print
     args = _build_parser().parse_args(argv)
 
     # ui / setup 是独立入口：面板自己做初始化（_init_env），
